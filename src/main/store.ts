@@ -3,10 +3,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type {
   AccountConfig,
+  AccountFolder,
   AccountInput,
   AccountPublic,
   AppSettings,
   EmailMessage,
+  ImapFolderSyncState,
 } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/presets';
 
@@ -123,7 +125,7 @@ export class AppStore {
   }
 
   private toAccountPublic(persisted: PersistedAccount): AccountPublic {
-    const { encryptedPassword, ...rest } = persisted;
+    const { encryptedPassword, folderStates: _folderStates, ...rest } = persisted;
     return {
       ...rest,
       hasPassword: Boolean(encryptedPassword),
@@ -211,11 +213,49 @@ export class AppStore {
     return this.toAccountPublic(created);
   }
 
+  reorderAccounts(accountIds: string[]): AccountPublic[] {
+    if (accountIds.length === 0 || this.data.accounts.length < 2) {
+      return this.getPublicAccounts();
+    }
+
+    const byId = new Map(this.data.accounts.map((acc) => [acc.id, acc]));
+    const seen = new Set<string>();
+    const reordered: PersistedAccount[] = [];
+
+    for (const id of accountIds) {
+      if (seen.has(id)) continue;
+      const acc = byId.get(id);
+      if (acc) {
+        reordered.push(acc);
+        seen.add(id);
+      }
+    }
+
+    for (const acc of this.data.accounts) {
+      if (!seen.has(acc.id)) {
+        reordered.push(acc);
+      }
+    }
+
+    const changed = reordered.some((acc, idx) => acc.id !== this.data.accounts[idx]?.id);
+    if (changed) {
+      this.data.accounts = reordered;
+      this.save();
+    }
+
+    return this.getPublicAccounts();
+  }
+
   updateAccountSyncState(
     accountId: string,
     patch: Partial<
-      Pick<AccountConfig, 'lastCheckedAt' | 'lastError' | 'initialSyncDone' | 'imapUidValidity' | 'imapLastUid'>
-    >
+      Pick<
+        AccountConfig,
+        'lastCheckedAt' | 'lastError' | 'initialSyncDone' | 'imapUidValidity' | 'imapLastUid' | 'folders'
+      >
+    > & {
+      folderState?: { folderPath: string; state: ImapFolderSyncState };
+    }
   ): void {
     const acc = this.data.accounts.find((a) => a.id === accountId);
     if (!acc) return;
@@ -224,6 +264,13 @@ export class AppStore {
     if ('initialSyncDone' in patch) acc.initialSyncDone = patch.initialSyncDone;
     if ('imapUidValidity' in patch) acc.imapUidValidity = patch.imapUidValidity;
     if ('imapLastUid' in patch) acc.imapLastUid = patch.imapLastUid;
+    if ('folders' in patch && patch.folders) acc.folders = patch.folders;
+    if (patch.folderState) {
+      acc.folderStates = {
+        ...(acc.folderStates ?? {}),
+        [patch.folderState.folderPath]: patch.folderState.state,
+      };
+    }
     this.save();
   }
 
@@ -254,6 +301,12 @@ export class AppStore {
 
   getEmailById(emailId: string): EmailMessage | undefined {
     return this.data.emails.find((e) => e.id === emailId);
+  }
+
+  getEmailsByIds(emailIds: string[]): EmailMessage[] {
+    if (emailIds.length === 0) return [];
+    const idSet = new Set(emailIds);
+    return this.data.emails.filter((e) => idSet.has(e.id));
   }
 
   addEmails(newEmails: EmailMessage[]): void {
@@ -297,10 +350,15 @@ export class AppStore {
     this.updateEmail(emailId, { isRead });
   }
 
-  markAllRead(accountId?: string): void {
+  markAllRead(accountId?: string, folderPath?: string): void {
     let changed = false;
     for (const email of this.data.emails) {
-      if ((!accountId || email.accountId === accountId) && !email.isRead) {
+      const emailFolder = email.folderPath || 'INBOX';
+      if (
+        (!accountId || email.accountId === accountId) &&
+        (!folderPath || emailFolder === folderPath) &&
+        !email.isRead
+      ) {
         email.isRead = true;
         changed = true;
       }
@@ -323,11 +381,13 @@ export class AppStore {
     }
   }
 
-  deleteAllEmails(accountId?: string): void {
+  deleteAllEmails(accountId?: string, folderPath?: string): void {
     const prevLen = this.data.emails.length;
-    this.data.emails = accountId
-      ? this.data.emails.filter((e) => e.accountId !== accountId)
-      : [];
+    this.data.emails = this.data.emails.filter((e) => {
+      if (accountId && e.accountId !== accountId) return true;
+      if (folderPath && (e.folderPath || 'INBOX') !== folderPath) return true;
+      return false;
+    });
     if (this.data.emails.length !== prevLen) {
       this.save();
     }
@@ -335,7 +395,10 @@ export class AppStore {
 
   getUnreadCount(accountId?: string): number {
     return this.data.emails.filter(
-      (e) => !e.isRead && (!accountId || e.accountId === accountId)
+      (e) =>
+        !e.isRead &&
+        (!e.folderPath || e.folderPath === 'INBOX') &&
+        (!accountId || e.accountId === accountId)
     ).length;
   }
 

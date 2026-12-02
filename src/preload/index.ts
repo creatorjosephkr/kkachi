@@ -22,14 +22,19 @@ const api: KkachiAPI = {
   getAccounts: () => ipcRenderer.invoke('accounts:list'),
   saveAccount: (input: AccountInput) => ipcRenderer.invoke('accounts:save', input),
   deleteAccount: (accountId: string) => ipcRenderer.invoke('accounts:delete', accountId),
+  reorderAccounts: (accountIds: string[]) => ipcRenderer.invoke('accounts:reorder', accountIds),
   testAccountConnection: (input: AccountInput) => ipcRenderer.invoke('accounts:test', input),
   getEmails: (accountId?: string) => ipcRenderer.invoke('emails:list', accountId),
   markEmailRead: (emailId: string, isRead: boolean) =>
     ipcRenderer.invoke('emails:markRead', emailId, isRead),
-  markAllRead: (accountId?: string) => ipcRenderer.invoke('emails:markAllRead', accountId),
+  markAllRead: (accountId?: string, folderPath?: string) =>
+    ipcRenderer.invoke('emails:markAllRead', accountId, folderPath),
   deleteEmail: (emailId: string) => ipcRenderer.invoke('emails:delete', emailId),
   deleteEmails: (emailIds: string[]) => ipcRenderer.invoke('emails:deleteMany', emailIds),
-  deleteAllEmails: (accountId?: string) => ipcRenderer.invoke('emails:deleteAll', accountId),
+  deleteAllEmails: (accountId?: string, folderPath?: string) =>
+    ipcRenderer.invoke('emails:deleteAll', accountId, folderPath),
+  fetchFolderEmails: (accountId: string, folderPath: string) =>
+    ipcRenderer.invoke('folders:fetchEmails', accountId, folderPath),
   translateEmail: (emailId: string, force?: boolean) =>
     ipcRenderer.invoke('emails:translate', emailId, force),
   sendReply: (payload: ReplyPayload) => ipcRenderer.invoke('emails:reply', payload),

@@ -15,6 +15,7 @@ interface EmailListProps {
   emails: EmailMessage[];
   totalCount: number;
   unreadCount: number;
+  isAllInbox: boolean;
   accounts: AccountPublic[];
   selectedEmailId: string | null;
   checkedEmailIds: Set<string>;
@@ -53,6 +54,7 @@ export const EmailList: React.FC<EmailListProps> = ({
   emails,
   totalCount,
   unreadCount,
+  isAllInbox,
   accounts,
   selectedEmailId,
   checkedEmailIds,
@@ -85,9 +87,14 @@ export const EmailList: React.FC<EmailListProps> = ({
             {unreadCount > 0 && (
               <button
                 type="button"
-                className="btn btn-ghost"
+                className={isAllInbox ? 'btn btn-ghost btn-disabled' : 'btn btn-ghost'}
                 style={{ padding: '4px 8px', fontSize: '11.5px' }}
-                title="모두 읽음으로 표시"
+                aria-disabled={isAllInbox}
+                title={
+                  isAllInbox
+                    ? '전체 받은편지함에서는 사용할 수 없습니다'
+                    : '모두 읽음으로 표시'
+                }
                 onClick={onMarkAllRead}
               >
                 <CheckDoubleIcon size={14} />
@@ -139,9 +146,18 @@ export const EmailList: React.FC<EmailListProps> = ({
           {totalCount > 0 && (
             <button
               type="button"
-              className="btn btn-ghost btn-danger-text"
+              className={
+                isAllInbox
+                  ? 'btn btn-ghost btn-danger-text btn-disabled'
+                  : 'btn btn-ghost btn-danger-text'
+              }
               style={{ padding: '4px 8px', fontSize: '11.5px' }}
-              title="현재 받은편지함의 모든 이메일 삭제"
+              aria-disabled={isAllInbox}
+              title={
+                isAllInbox
+                  ? '전체 받은편지함에서는 사용할 수 없습니다'
+                  : '현재 받은편지함의 모든 이메일 삭제'
+              }
               onClick={onRequestDeleteAllEmails}
             >
               <TrashIcon size={13} />

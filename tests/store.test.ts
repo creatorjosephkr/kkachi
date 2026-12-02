@@ -71,4 +71,50 @@ describe('AppStore bulk and all email deletion', () => {
     store.deleteAllEmails();
     expect(store.getEmails()).toEqual([]);
   });
+
+  it('reorders accounts and preserves any omitted or duplicate ids safely', () => {
+    const store = createTempStore();
+    const makeInput = (name: string, email: string, color: string) => ({
+      name,
+      email,
+      protocol: 'imap' as const,
+      host: 'imap.example.com',
+      port: 993,
+      secure: true,
+      starttls: false,
+      username: email,
+      password: 'pw',
+      smtpHost: 'smtp.example.com',
+      smtpPort: 465,
+      smtpSecure: true,
+      enabled: true,
+      color,
+    });
+
+    const a1 = store.saveAccount(makeInput('First', 'first@example.com', '#2563EB'));
+    const a2 = store.saveAccount(makeInput('Second', 'second@example.com', '#16A34A'));
+    const a3 = store.saveAccount(makeInput('Third', 'third@example.com', '#D97706'));
+
+    const reordered = store.reorderAccounts([a3.id, 'unknown-id', a1.id, a3.id]);
+    expect(reordered.map((a) => a.id)).toEqual([a3.id, a1.id, a2.id]);
+    expect(store.getAccounts().map((a) => a.id)).toEqual([a3.id, a1.id, a2.id]);
+  });
+
+  it('scopes unread count to INBOX and scopes markAllRead/deleteAllEmails by folderPath', () => {
+    const store = createTempStore();
+    store.addEmails([
+      { ...makeEmail('e1', 'acc-1', '2026-11-27T01:00:00.000Z'), folderPath: 'INBOX' },
+      { ...makeEmail('e2', 'acc-1', '2026-11-27T02:00:00.000Z'), folderPath: 'Work' },
+      { ...makeEmail('e3', 'acc-1', '2026-11-27T03:00:00.000Z'), folderPath: '[Gmail]/Trash' },
+    ]);
+
+    expect(store.getUnreadCount('acc-1')).toBe(1);
+
+    store.markAllRead('acc-1', 'Work');
+    expect(store.getEmails('acc-1').find((e) => e.id === 'e1')?.isRead).toBe(false);
+    expect(store.getEmails('acc-1').find((e) => e.id === 'e2')?.isRead).toBe(true);
+
+    store.deleteAllEmails('acc-1', 'Work');
+    expect(store.getEmails('acc-1').map((e) => e.id)).toEqual(['e3', 'e1']);
+  });
 });

@@ -1,5 +1,6 @@
 import type {
   AccountConfig,
+  AccountFolder,
   AppSettings,
   EmailMessage,
   MonitorStatus,
@@ -20,6 +21,7 @@ export interface AccountFetcherResult {
     uidValidity: string;
     lastUid: number;
   };
+  folders?: AccountFolder[];
 }
 
 export type AccountFetcher = (
@@ -30,6 +32,7 @@ export type AccountFetcher = (
     initialSyncDone: boolean;
     imapUidValidity?: string;
     imapLastUid?: number;
+    mailboxPath?: string;
   }
 ) => Promise<AccountFetcherResult>;
 
@@ -218,6 +221,7 @@ export class MailMonitor {
         lastCheckedAt: new Date().toISOString(),
         lastError: undefined,
         initialSyncDone: true,
+        ...(result.folders ? { folders: result.folders } : {}),
         ...(result.imapState
           ? {
               imapUidValidity: result.imapState.uidValidity,
@@ -226,7 +230,11 @@ export class MailMonitor {
           : {}),
       });
 
-      if (newEmails.length > 0 || !initialSyncDone) {
+      const foldersUpdated =
+        Boolean(result.folders) &&
+        JSON.stringify(result.folders) !== JSON.stringify(account.folders ?? []);
+
+      if (newEmails.length > 0 || !initialSyncDone || foldersUpdated) {
         this.callbacks.onEmailsUpdated?.();
       }
 
@@ -272,6 +280,56 @@ export class MailMonitor {
     }
   }
 
+  async fetchFolder(accountId: string, folderPath: string): Promise<void> {
+    const account = this.store.getAccountById(accountId);
+    if (!account || account.protocol !== 'imap') return;
+
+    const settings = this.store.getSettings();
+    const seenUids = this.store.getSeenUids(account.id);
+    const folderState = account.folderStates?.[folderPath];
+    const initialSyncDone = Boolean(folderState?.initialSyncDone);
+
+    const result = await this.fetcher(account, {
+      seenUids,
+      initialFetchCount: settings.initialFetchCount,
+      initialSyncDone,
+      imapUidValidity: folderState?.uidValidity,
+      imapLastUid: folderState?.lastUid,
+      mailboxPath: folderPath,
+    });
+
+    const newEmails = result.emails.filter((email) => !seenUids.has(email.uid));
+    if (newEmails.length > 0) {
+      this.store.addEmails(newEmails);
+    }
+
+    const uidsToMark = new Set<string>([
+      ...result.allUids,
+      ...newEmails.map((e) => e.uid),
+    ]);
+    if (uidsToMark.size > 0) {
+      this.store.addSeenUids(account.id, Array.from(uidsToMark));
+    }
+
+    this.store.updateAccountSyncState(account.id, {
+      ...(result.folders ? { folders: result.folders } : {}),
+      ...(result.imapState
+        ? {
+            folderState: {
+              folderPath,
+              state: {
+                uidValidity: result.imapState.uidValidity,
+                lastUid: result.imapState.lastUid,
+                initialSyncDone: true,
+              },
+            },
+          }
+        : {}),
+    });
+
+    this.callbacks.onEmailsUpdated?.();
+  }
+
   private async translateEmailInPlace(
     email: EmailMessage,
     settings: AppSettings,
@@ -306,6 +364,7 @@ async function defaultFetcher(
     initialSyncDone: boolean;
     imapUidValidity?: string;
     imapLastUid?: number;
+    mailboxPath?: string;
   }
 ): Promise<AccountFetcherResult> {
   if (account.protocol === 'pop3') {

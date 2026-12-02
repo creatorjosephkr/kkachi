@@ -16,7 +16,11 @@ import {
   type WindowSizeState,
 } from './windows';
 import type { TrayManager } from './tray';
-import { testImapConnection } from './mail/imapClient';
+import {
+  deleteImapMessages,
+  findTrashFolderPath,
+  testImapConnection,
+} from './mail/imapClient';
 import { testPop3Connection } from './mail/pop3Client';
 import { sendReplyEmail } from './mail/smtpClient';
 import { printEmailDocument, saveEmailAsPdf } from './mail/printEmail';
@@ -96,6 +100,15 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     notifyEmailsUpdated();
   });
 
+  ipcMain.handle('accounts:reorder', (_event, accountIds: string[]) => {
+    if (!Array.isArray(accountIds)) {
+      return store.getPublicAccounts();
+    }
+    const reordered = store.reorderAccounts(accountIds);
+    notifyEmailsUpdated();
+    return reordered;
+  });
+
   ipcMain.handle('accounts:test', async (_event, input: AccountInput) => {
     const config = buildTestAccountConfig(store, input);
     if (!config.host || !config.username || !config.password) {
@@ -130,20 +143,49 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     notifyEmailsUpdated();
   });
 
-  ipcMain.handle('emails:markAllRead', (_event, accountId?: string) => {
-    store.markAllRead(accountId);
+  const syncDeleteWithImapServer = async (
+    targets: ReturnType<AppStore['getEmails']>
+  ) => {
+    const byAccount = new Map<string, typeof targets>();
+    for (const email of targets) {
+      const list = byAccount.get(email.accountId) ?? [];
+      list.push(email);
+      byAccount.set(email.accountId, list);
+    }
+
+    for (const [accountId, list] of byAccount) {
+      const account = store.getAccountById(accountId);
+      if (!account || account.protocol !== 'imap') continue;
+      try {
+        await deleteImapMessages(account, list, findTrashFolderPath(account.folders));
+      } catch {
+        // Keep local deletion responsive even if server is temporarily unreachable
+      }
+    }
+  };
+
+  ipcMain.handle('emails:markAllRead', (_event, accountId?: string, folderPath?: string) => {
+    store.markAllRead(accountId, folderPath);
     alertManager.clearEmailAlerts(accountId ? { accountId } : undefined);
     notifyEmailsUpdated();
   });
 
-  ipcMain.handle('emails:delete', (_event, emailId: string) => {
+  ipcMain.handle('emails:delete', async (_event, emailId: string) => {
+    const target = store.getEmailById(emailId);
+    if (target) {
+      await syncDeleteWithImapServer([target]);
+    }
     store.deleteEmail(emailId);
     alertManager.clearEmailAlerts({ emailId });
     notifyEmailsUpdated();
   });
 
-  ipcMain.handle('emails:deleteMany', (_event, emailIds: string[]) => {
+  ipcMain.handle('emails:deleteMany', async (_event, emailIds: string[]) => {
     if (!Array.isArray(emailIds) || emailIds.length === 0) return;
+    const targets = store.getEmailsByIds(emailIds);
+    if (targets.length > 0) {
+      await syncDeleteWithImapServer(targets);
+    }
     store.deleteEmails(emailIds);
     for (const emailId of emailIds) {
       alertManager.clearEmailAlerts({ emailId });
@@ -151,10 +193,24 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     notifyEmailsUpdated();
   });
 
-  ipcMain.handle('emails:deleteAll', (_event, accountId?: string) => {
-    store.deleteAllEmails(accountId);
+  ipcMain.handle('emails:deleteAll', async (_event, accountId?: string, folderPath?: string) => {
+    const targets = store
+      .getEmails(accountId)
+      .filter((e) => !folderPath || (e.folderPath || 'INBOX') === folderPath);
+    if (targets.length > 0) {
+      await syncDeleteWithImapServer(targets);
+    }
+    store.deleteAllEmails(accountId, folderPath);
     alertManager.clearEmailAlerts(accountId ? { accountId } : undefined);
     notifyEmailsUpdated();
+  });
+
+  ipcMain.handle('folders:fetchEmails', async (_event, accountId: string, folderPath: string) => {
+    try {
+      await monitor.fetchFolder(accountId, folderPath);
+    } catch {
+      // Non-fatal: keep existing cached folder emails
+    }
   });
 
   ipcMain.handle('emails:translate', async (_event, emailId: string, force = false) => {

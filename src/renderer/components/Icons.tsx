@@ -487,3 +487,31 @@ export const FilePdfIcon: React.FC<IconProps> = ({ size = 18, className }) => (
     <path d="m9.5 15.5 2.5 2.5 2.5-2.5" />
   </svg>
 );
+
+export const ArrowUpDownIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseSvgProps(size, className)}>
+    <path d="m21 16-4 4-4-4" />
+    <path d="M17 20V4" />
+    <path d="m3 8 4-4 4 4" />
+    <path d="M7 4v16" />
+  </svg>
+);
+
+export const DragHandleIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseSvgProps(size, className)}>
+    <line x1="5" y1="9" x2="19" y2="9" />
+    <line x1="5" y1="15" x2="19" y2="15" />
+  </svg>
+);
+
+export const FolderIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseSvgProps(size, className)}>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+  </svg>
+);
+
+export const ChevronRightIcon: React.FC<IconProps> = ({ size = 18, className }) => (
+  <svg {...baseSvgProps(size, className)}>
+    <path d="m9 18 6-6-6-6" />
+  </svg>
+);

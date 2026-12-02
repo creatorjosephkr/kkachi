@@ -14,6 +14,18 @@ export type MascotFacing = 'right' | 'left';
 
 export type TranslationViewMode = 'split' | 'stacked' | 'original';
 
+export interface AccountFolder {
+  path: string;
+  name: string;
+  specialUse?: string;
+}
+
+export interface ImapFolderSyncState {
+  uidValidity: string;
+  lastUid: number;
+  initialSyncDone?: boolean;
+}
+
 export interface AccountConfig {
   id: string;
   name: string;
@@ -35,15 +47,24 @@ export interface AccountConfig {
   initialSyncDone?: boolean;
   imapUidValidity?: string;
   imapLastUid?: number;
+  folders?: AccountFolder[];
+  folderStates?: Record<string, ImapFolderSyncState>;
 }
 
-export type AccountPublic = Omit<AccountConfig, 'password'> & {
+export type AccountPublic = Omit<AccountConfig, 'password' | 'folderStates'> & {
   hasPassword: boolean;
 };
 
 export type AccountInput = Omit<
   AccountConfig,
-  'id' | 'lastCheckedAt' | 'lastError' | 'initialSyncDone' | 'imapUidValidity' | 'imapLastUid'
+  | 'id'
+  | 'lastCheckedAt'
+  | 'lastError'
+  | 'initialSyncDone'
+  | 'imapUidValidity'
+  | 'imapLastUid'
+  | 'folders'
+  | 'folderStates'
 > & {
   id?: string;
 };
@@ -58,6 +79,7 @@ export interface EmailMessage {
   id: string;
   accountId: string;
   uid: string;
+  folderPath?: string;
   messageId?: string;
   fromName: string;
   fromAddress: string;
@@ -196,13 +218,15 @@ export interface KkachiAPI {
   getAccounts: () => Promise<AccountPublic[]>;
   saveAccount: (input: AccountInput) => Promise<AccountPublic>;
   deleteAccount: (accountId: string) => Promise<void>;
+  reorderAccounts: (accountIds: string[]) => Promise<AccountPublic[]>;
   testAccountConnection: (input: AccountInput) => Promise<ConnectionTestResult>;
   getEmails: (accountId?: string) => Promise<EmailMessage[]>;
   markEmailRead: (emailId: string, isRead: boolean) => Promise<void>;
-  markAllRead: (accountId?: string) => Promise<void>;
+  markAllRead: (accountId?: string, folderPath?: string) => Promise<void>;
   deleteEmail: (emailId: string) => Promise<void>;
   deleteEmails: (emailIds: string[]) => Promise<void>;
-  deleteAllEmails: (accountId?: string) => Promise<void>;
+  deleteAllEmails: (accountId?: string, folderPath?: string) => Promise<void>;
+  fetchFolderEmails: (accountId: string, folderPath: string) => Promise<void>;
   translateEmail: (emailId: string, force?: boolean) => Promise<EmailMessage | null>;
   sendReply: (payload: ReplyPayload) => Promise<SendReplyResult>;
   printEmail: (emailId: string, mode: EmailExportMode) => Promise<EmailExportResult>;

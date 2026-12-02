@@ -28,6 +28,7 @@ export const App: React.FC = () => {
   });
 
   const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string>('INBOX');
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
   const [checkedEmailIds, setCheckedEmailIds] = useState<Set<string>>(() => new Set());
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -43,8 +44,10 @@ export const App: React.FC = () => {
   const dismissedUpdateVersionRef = useRef<string | null>(null);
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState<AccountPublic | null>(null);
   const [confirmDeleteAllEmails, setConfirmDeleteAllEmails] = useState(false);
+  const [allInboxNotice, setAllInboxNotice] = useState<'markAllRead' | 'deleteAll' | null>(null);
   const deleteBackdropMouseDownRef = useRef(false);
   const deleteAllBackdropMouseDownRef = useRef(false);
+  const allInboxNoticeBackdropMouseDownRef = useRef(false);
 
   const loadData = useCallback(async () => {
     const [accList, emailList, appSettings, status] = await Promise.all([
@@ -85,6 +88,7 @@ export const App: React.FC = () => {
 
     const unsubSelectEmail = window.kkachi.onSelectEmail((emailId) => {
       setSelectedAccountId('all');
+      setSelectedFolderPath('INBOX');
       setFilterMode('all');
       setSearchQuery('');
       setSelectedEmailId(emailId);
@@ -148,9 +152,13 @@ export const App: React.FC = () => {
   const accountScopedEmails = useMemo(
     () =>
       selectedAccountId === 'all'
-        ? emails
-        : emails.filter((email) => email.accountId === selectedAccountId),
-    [emails, selectedAccountId]
+        ? emails.filter((email) => !email.folderPath || email.folderPath === 'INBOX')
+        : emails.filter(
+            (email) =>
+              email.accountId === selectedAccountId &&
+              (email.folderPath || 'INBOX') === selectedFolderPath
+          ),
+    [emails, selectedAccountId, selectedFolderPath]
   );
 
   const accountUnreadCount = useMemo(
@@ -191,8 +199,12 @@ export const App: React.FC = () => {
       ? null
       : accounts.find((a) => a.id === selectedAccountId) ?? null;
 
+  const activeFolder = activeAccount?.folders?.find((f) => f.path === selectedFolderPath) ?? null;
+
   const listTitle = activeAccount
-    ? activeAccount.name || activeAccount.email
+    ? selectedFolderPath !== 'INBOX' && activeFolder
+      ? `${activeAccount.name || activeAccount.email} · ${activeFolder.name}`
+      : activeAccount.name || activeAccount.email
     : '전체 받은편지함';
 
   const handleSelectEmail = (email: EmailMessage) => {
@@ -266,7 +278,7 @@ export const App: React.FC = () => {
     ) {
       setSelectedEmailId(null);
     }
-    await window.kkachi.deleteAllEmails(scopeAccountId);
+    await window.kkachi.deleteAllEmails(scopeAccountId, selectedFolderPath);
   };
 
   useEffect(() => {
@@ -314,13 +326,18 @@ export const App: React.FC = () => {
         accounts={accounts}
         emails={emails}
         selectedAccountId={selectedAccountId}
+        selectedFolderPath={selectedFolderPath}
         monitorStatus={monitorStatus}
         soundEnabled={settings.soundEnabled}
-        onSelectAccount={(id) => {
+        onSelectAccount={(id, folderPath = 'INBOX') => {
           setSelectedAccountId(id);
+          setSelectedFolderPath(folderPath);
           setSelectedEmailId(null);
           setCheckedEmailIds(new Set());
           setViewerOpen(false);
+          if (id !== 'all' && folderPath !== 'INBOX') {
+            void window.kkachi.fetchFolderEmails(id, folderPath);
+          }
         }}
         onAddAccount={() => {
           setEditingAccount(null);
@@ -331,6 +348,11 @@ export const App: React.FC = () => {
           setAccountModalOpen(true);
         }}
         onDeleteAccount={(acc) => setConfirmDeleteAccount(acc)}
+        onReorderAccounts={(accountIds) => {
+          void window.kkachi.reorderAccounts(accountIds).then((updated) => {
+            setAccounts(updated);
+          });
+        }}
         onCheckNow={() => void window.kkachi.checkNow()}
         onToggleSound={() => void handleToggleSound()}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -344,6 +366,7 @@ export const App: React.FC = () => {
         emails={filteredEmails}
         totalCount={accountScopedEmails.length}
         unreadCount={accountUnreadCount}
+        isAllInbox={selectedAccountId === 'all'}
         accounts={accounts}
         selectedEmailId={selectedEmailId}
         checkedEmailIds={checkedEmailIds}
@@ -357,13 +380,21 @@ export const App: React.FC = () => {
         onToggleCheckAllVisible={handleToggleCheckAllVisible}
         onClearChecked={() => setCheckedEmailIds(new Set())}
         onDeleteSelectedEmails={handleDeleteSelectedEmails}
-        onRequestDeleteAllEmails={() => setConfirmDeleteAllEmails(true)}
+        onRequestDeleteAllEmails={() => {
+          if (selectedAccountId === 'all') {
+            setAllInboxNotice('deleteAll');
+            return;
+          }
+          setConfirmDeleteAllEmails(true);
+        }}
         onToggleRead={handleToggleRead}
-        onMarkAllRead={() =>
-          void window.kkachi.markAllRead(
-            selectedAccountId === 'all' ? undefined : selectedAccountId
-          )
-        }
+        onMarkAllRead={() => {
+          if (selectedAccountId === 'all') {
+            setAllInboxNotice('markAllRead');
+            return;
+          }
+          void window.kkachi.markAllRead(selectedAccountId, selectedFolderPath);
+        }}
         onToggleViewer={() => setViewerOpen((prev) => !prev)}
       />
 
@@ -416,6 +447,52 @@ export const App: React.FC = () => {
         />
       )}
 
+      {allInboxNotice && (
+        <div
+          className="modal-backdrop"
+          onMouseDown={(e) => {
+            allInboxNoticeBackdropMouseDownRef.current = e.target === e.currentTarget;
+          }}
+          onClick={(e) => {
+            if (
+              allInboxNoticeBackdropMouseDownRef.current &&
+              e.target === e.currentTarget
+            ) {
+              setAllInboxNotice(null);
+            }
+            allInboxNoticeBackdropMouseDownRef.current = false;
+          }}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: '400px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>{allInboxNotice === 'markAllRead' ? '모두 읽음 안내' : '전체 삭제 안내'}</h2>
+            </div>
+            <div className="modal-body">
+              <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
+                <strong>전체 받은편지함</strong>에서는{' '}
+                {allInboxNotice === 'markAllRead' ? '모두 읽음 처리를' : '전체 삭제를'} 할 수
+                없습니다.
+                <br />
+                좌측 목록에서 개별 이메일 계정을 선택한 뒤 이용해 주세요.
+              </p>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => setAllInboxNotice(null)}
+              >
+                확인
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {confirmDeleteAllEmails && (
         <div
           className="modal-backdrop"
@@ -440,9 +517,13 @@ export const App: React.FC = () => {
             <div className="modal-body">
               <p style={{ fontSize: '13.5px', color: 'var(--text-secondary)', lineHeight: 1.6 }}>
                 <strong>{listTitle}</strong>의 이메일{' '}
-                <strong>{accountScopedEmails.length}통</strong>을 까치에서 모두 삭제하시겠습니까?
+                <strong>{accountScopedEmails.length}통</strong>을 모두 삭제하시겠습니까?
                 <br />
-                (실제 메일 서버의 이메일은 삭제되지 않습니다.)
+                {activeAccount?.protocol === 'imap'
+                  ? activeFolder?.specialUse === '\\Trash'
+                    ? '(실제 이메일 계정의 휴지통에서 영구 삭제됩니다.)'
+                    : '(실제 이메일 계정의 휴지통으로 이동됩니다.)'
+                  : '(POP3 계정은 실제 메일 서버에서 삭제되지 않습니다.)'}
               </p>
             </div>
             <div className="modal-footer" style={{ justifyContent: 'flex-end' }}>

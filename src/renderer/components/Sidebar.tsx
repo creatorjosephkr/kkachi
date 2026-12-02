@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import sponIconUrl from '../../../spon/spon.svg';
 import type {
   AccountPublic,
@@ -7,7 +7,11 @@ import type {
 } from '../../shared/types';
 import {
   AlertCircleIcon,
+  ArrowUpDownIcon,
+  ChevronRightIcon,
+  DragHandleIcon,
   EditIcon,
+  FolderIcon,
   InboxIcon,
   KkachiLogoIcon,
   PlusIcon,
@@ -22,12 +26,14 @@ interface SidebarProps {
   accounts: AccountPublic[];
   emails: EmailMessage[];
   selectedAccountId: string | 'all';
+  selectedFolderPath: string;
   monitorStatus: MonitorStatus;
   soundEnabled: boolean;
-  onSelectAccount: (accountId: string | 'all') => void;
+  onSelectAccount: (accountId: string | 'all', folderPath?: string) => void;
   onAddAccount: () => void;
   onEditAccount: (account: AccountPublic) => void;
   onDeleteAccount: (account: AccountPublic) => void;
+  onReorderAccounts: (accountIds: string[]) => void;
   onCheckNow: () => void;
   onToggleSound: () => void;
   onOpenSettings: () => void;
@@ -40,12 +46,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
   accounts,
   emails,
   selectedAccountId,
+  selectedFolderPath,
   monitorStatus,
   soundEnabled,
   onSelectAccount,
   onAddAccount,
   onEditAccount,
   onDeleteAccount,
+  onReorderAccounts,
   onCheckNow,
   onToggleSound,
   onOpenSettings,
@@ -53,10 +61,93 @@ export const Sidebar: React.FC<SidebarProps> = ({
   updateVersion,
   onOpenUpdate,
 }) => {
-  const totalUnread = emails.filter((e) => !e.isRead).length;
+  const [reorderMode, setReorderMode] = useState(false);
+  const [expandedAccountIds, setExpandedAccountIds] = useState<Set<string>>(() => new Set());
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const dropIndexRef = useRef<number | null>(null);
+  const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  useEffect(() => {
+    if (accounts.length < 2 && reorderMode) {
+      setReorderMode(false);
+    }
+  }, [accounts.length, reorderMode]);
+
+  useEffect(() => {
+    if (!draggingId) return undefined;
+
+    const fromIdx = accounts.findIndex((acc) => acc.id === draggingId);
+    if (fromIdx < 0) return undefined;
+
+    const handlePointerMove = (e: PointerEvent) => {
+      let targetSlot = 0;
+      for (const acc of accounts) {
+        const el = rowRefs.current.get(acc.id);
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (e.clientY > rect.top + rect.height / 2) {
+          targetSlot += 1;
+        }
+      }
+
+      const nextDropIndex =
+        targetSlot === fromIdx || targetSlot === fromIdx + 1 ? null : targetSlot;
+
+      if (nextDropIndex !== dropIndexRef.current) {
+        dropIndexRef.current = nextDropIndex;
+        setDropIndex(nextDropIndex);
+      }
+    };
+
+    const finishDrag = () => {
+      const targetSlot = dropIndexRef.current;
+      setDraggingId(null);
+      setDropIndex(null);
+      dropIndexRef.current = null;
+
+      if (targetSlot === null) return;
+
+      const ids = accounts.map((acc) => acc.id);
+      ids.splice(fromIdx, 1);
+      const insertAt = targetSlot > fromIdx ? targetSlot - 1 : targetSlot;
+      ids.splice(insertAt, 0, draggingId);
+      onReorderAccounts(ids);
+    };
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+    };
+  }, [accounts, draggingId, onReorderAccounts]);
+
+  const totalUnread = emails.filter(
+    (e) => !e.isRead && (!e.folderPath || e.folderPath === 'INBOX')
+  ).length;
 
   const getUnreadForAccount = (accountId: string) =>
-    emails.filter((e) => e.accountId === accountId && !e.isRead).length;
+    emails.filter(
+      (e) =>
+        e.accountId === accountId &&
+        !e.isRead &&
+        (!e.folderPath || e.folderPath === 'INBOX')
+    ).length;
+
+  const toggleExpandAccount = (accountId: string) => {
+    setExpandedAccountIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(accountId)) {
+        next.delete(accountId);
+      } else {
+        next.add(accountId);
+      }
+      return next;
+    });
+  };
 
   const statusText = monitorStatus.isChecking
     ? `순차 확인 (${monitorStatus.currentIndex}/${monitorStatus.totalAccounts}): ${monitorStatus.currentAccountName}`
@@ -109,7 +200,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
       </div>
 
-      <nav className="sidebar-nav">
+      <nav className={`sidebar-nav ${draggingId ? 'is-dragging' : ''}`}>
         <button
           type="button"
           className={`nav-item ${selectedAccountId === 'all' ? 'active' : ''}`}
@@ -136,14 +227,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="nav-section-header">
           <span>이메일 계정 ({accounts.length})</span>
-          <button
-            type="button"
-            className="mini-icon-btn"
-            title="이메일 계정 추가"
-            onClick={onAddAccount}
-          >
-            <PlusIcon size={14} />
-          </button>
+          <div className="nav-section-actions">
+            <button
+              type="button"
+              className={`mini-icon-btn ${reorderMode ? 'active' : ''}`}
+              title={reorderMode ? '순서 변경 완료' : '이메일 계정 순서 변경'}
+              disabled={accounts.length < 2}
+              onClick={() => setReorderMode((prev) => !prev)}
+            >
+              <ArrowUpDownIcon size={14} />
+            </button>
+            <button
+              type="button"
+              className="mini-icon-btn"
+              title="이메일 계정 추가"
+              onClick={onAddAccount}
+            >
+              <PlusIcon size={14} />
+            </button>
+          </div>
         </div>
 
         {accounts.length === 0 ? (
@@ -158,25 +260,95 @@ export const Sidebar: React.FC<SidebarProps> = ({
             2개 이상의 계정을 등록하면 순서대로 새 메일을 감시합니다.
           </div>
         ) : (
-          accounts.map((acc) => {
+          accounts.map((acc, idx) => {
             const unread = getUnreadForAccount(acc.id);
             const isCurrentlyChecking =
               monitorStatus.isChecking && monitorStatus.currentAccountId === acc.id;
+            const isDragging = draggingId === acc.id;
+            const dropBefore = dropIndex === idx;
+            const dropAfter = dropIndex === accounts.length && idx === accounts.length - 1;
+
+            const hasFolders =
+              !reorderMode && acc.protocol === 'imap' && Boolean(acc.folders && acc.folders.length > 0);
+            const isExpanded = hasFolders && expandedAccountIds.has(acc.id);
 
             return (
-              <div
-                key={acc.id}
-                className={`nav-item ${selectedAccountId === acc.id ? 'active' : ''}`}
-                onClick={() => onSelectAccount(acc.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    onSelectAccount(acc.id);
-                  }
-                }}
-              >
-                <div className="nav-item-main">
+              <React.Fragment key={acc.id}>
+                <div
+                  ref={(el) => {
+                    if (el) {
+                      rowRefs.current.set(acc.id, el);
+                    } else {
+                      rowRefs.current.delete(acc.id);
+                    }
+                  }}
+                  className={`nav-item ${
+                    selectedAccountId === acc.id && selectedFolderPath === 'INBOX'
+                      ? 'active'
+                      : ''
+                  } ${isDragging ? 'dragging' : ''} ${dropBefore ? 'drop-before' : ''} ${
+                    dropAfter ? 'drop-after' : ''
+                  }`}
+                  onClick={() => {
+                    if (hasFolders) {
+                      setExpandedAccountIds((prev) => {
+                        if (prev.has(acc.id)) return prev;
+                        const next = new Set(prev);
+                        next.add(acc.id);
+                        return next;
+                      });
+                    }
+                    onSelectAccount(acc.id, 'INBOX');
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      if (hasFolders) {
+                        setExpandedAccountIds((prev) => {
+                          if (prev.has(acc.id)) return prev;
+                          const next = new Set(prev);
+                          next.add(acc.id);
+                          return next;
+                        });
+                      }
+                      onSelectAccount(acc.id, 'INBOX');
+                    }
+                  }}
+                >
+                  <div className="nav-item-main">
+                    {reorderMode && (
+                      <button
+                        type="button"
+                        className="account-drag-handle"
+                        title="드래그하여 순서 변경"
+                        aria-label={`${acc.name || acc.email} 순서 이동`}
+                        onClick={(e) => e.stopPropagation()}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          dropIndexRef.current = null;
+                          setDropIndex(null);
+                          setDraggingId(acc.id);
+                        }}
+                      >
+                        <DragHandleIcon size={14} />
+                      </button>
+                    )}
+                    {hasFolders && (
+                      <button
+                        type="button"
+                        className={`account-folder-toggle ${isExpanded ? 'expanded' : ''}`}
+                        title={isExpanded ? '분류함 접기' : '분류함 펼치기'}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleExpandAccount(acc.id);
+                        }}
+                      >
+                        <ChevronRightIcon size={12} />
+                      </button>
+                    )}
                   <span
                     className={`account-dot ${isCurrentlyChecking ? 'checking' : ''}`}
                     style={{
@@ -208,34 +380,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 )}
 
                 {unread > 0 && (
-                  <span className="unread-pill hide-on-hover">{unread}</span>
+                  <span
+                    className={`unread-pill ${reorderMode ? '' : 'hide-on-hover'}`}
+                  >
+                    {unread}
+                  </span>
                 )}
 
-                <div className="account-row-actions">
-                  <button
-                    type="button"
-                    className="mini-icon-btn"
-                    title="계정 편집"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onEditAccount(acc);
-                    }}
-                  >
-                    <EditIcon size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="mini-icon-btn danger"
-                    title="계정 삭제"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onDeleteAccount(acc);
-                    }}
-                  >
-                    <TrashIcon size={13} />
-                  </button>
-                </div>
+                {!reorderMode && (
+                  <div className="account-row-actions">
+                    <button
+                      type="button"
+                      className="mini-icon-btn"
+                      title="계정 편집"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onEditAccount(acc);
+                      }}
+                    >
+                      <EditIcon size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="mini-icon-btn danger"
+                      title="계정 삭제"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteAccount(acc);
+                      }}
+                    >
+                      <TrashIcon size={13} />
+                    </button>
+                  </div>
+                )}
               </div>
+              {isExpanded && acc.folders && (
+                <div className="account-folder-list">
+                  {acc.folders.map((folder) => {
+                    const isFolderActive =
+                      selectedAccountId === acc.id && selectedFolderPath === folder.path;
+                    const FolderBadgeIcon =
+                      folder.specialUse === '\\Inbox' || folder.path === 'INBOX'
+                        ? InboxIcon
+                        : folder.specialUse === '\\Trash'
+                          ? TrashIcon
+                          : FolderIcon;
+                    return (
+                      <button
+                        key={folder.path}
+                        type="button"
+                        className={`account-folder-item ${isFolderActive ? 'active' : ''}`}
+                        onClick={() => onSelectAccount(acc.id, folder.path)}
+                      >
+                        <FolderBadgeIcon size={13} />
+                        <span className="account-folder-name">{folder.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </React.Fragment>
             );
           })
         )}

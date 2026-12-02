@@ -8,7 +8,12 @@ import {
   type SearchObject,
   type SequenceString,
 } from 'imapflow';
-import type { AccountConfig, ConnectionTestResult, EmailMessage } from '../../shared/types';
+import type {
+  AccountConfig,
+  AccountFolder,
+  ConnectionTestResult,
+  EmailMessage,
+} from '../../shared/types';
 import { parseRawEmail } from './parser';
 
 const MAX_INCREMENTAL_FETCH = 50;
@@ -19,6 +24,7 @@ export interface ImapFetchOptions {
   initialSyncDone: boolean;
   imapUidValidity?: string;
   imapLastUid?: number;
+  mailboxPath?: string;
 }
 
 export interface ImapSyncState {
@@ -30,6 +36,7 @@ export interface ImapFetchResult {
   emails: EmailMessage[];
   allUids: string[];
   imapState?: ImapSyncState;
+  folders?: AccountFolder[];
 }
 
 export interface ImapClientSession {
@@ -150,12 +157,79 @@ export async function testImapConnection(account: AccountConfig): Promise<Connec
   }
 }
 
+const SPECIAL_USE_LABELS: Record<string, string> = {
+  '\\Inbox': '받은편지함',
+  '\\Sent': '보낸편지함',
+  '\\Drafts': '임시보관함',
+  '\\Trash': '휴지통',
+  '\\Junk': '스팸함',
+  '\\Archive': '보관함',
+  '\\Flagged': '중요 편지함',
+};
+
+const SPECIAL_USE_ORDER: Record<string, number> = {
+  '\\Inbox': 0,
+  '\\Sent': 1,
+  '\\Drafts': 2,
+  '\\Trash': 3,
+  '\\Junk': 4,
+  '\\Archive': 5,
+  '\\Flagged': 6,
+};
+
+export function findTrashFolderPath(folders?: AccountFolder[]): string | null {
+  if (!folders || folders.length === 0) return null;
+  const bySpecialUse = folders.find((f) => f.specialUse === '\\Trash');
+  if (bySpecialUse) return bySpecialUse.path;
+
+  const trashRegex = /^(trash|deleted(\s+(items|messages))?|bin|휴지통|지운\s*편지함)$/i;
+  const byName = folders.find((f) => {
+    const lastSegment = f.path.split(/[/.]/).pop() ?? f.path;
+    return trashRegex.test(f.name.trim()) || trashRegex.test(lastSegment.trim());
+  });
+  return byName?.path ?? null;
+}
+
+export async function listImapFoldersFromClient(client: ImapFlow): Promise<AccountFolder[]> {
+  const list = await client.list();
+  const folders: AccountFolder[] = [];
+
+  for (const item of list) {
+    if (item.flags?.has('\\Noselect') || item.flags?.has('\\NonExistent')) {
+      continue;
+    }
+    if (item.specialUse === '\\All') {
+      continue;
+    }
+    const isInbox = item.path.toUpperCase() === 'INBOX';
+    const specialUse = isInbox ? item.specialUse || '\\Inbox' : item.specialUse;
+    const friendlyName =
+      (specialUse && SPECIAL_USE_LABELS[specialUse]) || item.name || item.path;
+
+    folders.push({
+      path: isInbox ? 'INBOX' : item.path,
+      name: friendlyName,
+      ...(specialUse ? { specialUse } : {}),
+    });
+  }
+
+  folders.sort((a, b) => {
+    const orderA = a.specialUse ? (SPECIAL_USE_ORDER[a.specialUse] ?? 99) : 99;
+    const orderB = b.specialUse ? (SPECIAL_USE_ORDER[b.specialUse] ?? 99) : 99;
+    if (orderA !== orderB) return orderA - orderB;
+    return a.name.localeCompare(b.name, 'ko');
+  });
+
+  return folders;
+}
+
 export async function fetchFromConnectedImapClient(
   client: ImapClientSession,
   account: AccountConfig,
   options: ImapFetchOptions
 ): Promise<ImapFetchResult> {
-  const lock = await client.getMailboxLock('INBOX');
+  const mailboxPath = options.mailboxPath || 'INBOX';
+  const lock = await client.getMailboxLock(mailboxPath);
   try {
     const mailboxInfo = client.mailbox && typeof client.mailbox === 'object' ? client.mailbox : null;
     const uidValidity = mailboxInfo?.uidValidity ? String(mailboxInfo.uidValidity) : '0';
@@ -209,6 +283,7 @@ export async function fetchFromConnectedImapClient(
         if (!msg.source) continue;
         const uidKey = `${uidValidity}:${msg.uid}`;
         const parsed = await parseRawEmail(msg.source, account.id, uidKey);
+        parsed.folderPath = mailboxPath;
         if (!options.initialSyncDone && msg.flags?.has('\\Seen')) {
           parsed.isRead = true;
         }
@@ -246,6 +321,7 @@ export async function fetchFromConnectedImapClient(
         if (!msg.source) continue;
         const uidKey = `${uidValidity}:${msg.uid}`;
         const parsed = await parseRawEmail(msg.source, account.id, uidKey);
+        parsed.folderPath = mailboxPath;
         emails.push(parsed);
       }
     }
@@ -273,7 +349,75 @@ export async function fetchImapEmails(
 
   try {
     await client.connect();
-    return await fetchFromConnectedImapClient(client, account, options);
+    let folders: AccountFolder[] | undefined;
+    if (!options.mailboxPath || options.mailboxPath === 'INBOX') {
+      try {
+        folders = await listImapFoldersFromClient(client);
+      } catch {
+        folders = undefined;
+      }
+    }
+    const result = await fetchFromConnectedImapClient(client, account, options);
+    return folders ? { ...result, folders } : result;
+  } catch (err) {
+    throw managed.getLastError() ?? err;
+  } finally {
+    await closeImapClient(managed);
+  }
+}
+
+function parseNumericImapUid(uidKey: string): number | null {
+  const parts = uidKey.split(':');
+  const raw = parts.length > 1 ? parts[parts.length - 1] : uidKey;
+  if (!/^\d+$/.test(raw)) return null;
+  const num = Number(raw);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+export async function deleteImapMessages(
+  account: AccountConfig,
+  messages: Array<{ uid: string; folderPath?: string }>,
+  knownTrashPath?: string | null
+): Promise<void> {
+  const grouped = new Map<string, number[]>();
+  for (const msg of messages) {
+    const uid = parseNumericImapUid(msg.uid);
+    if (!uid) continue;
+    const folder = msg.folderPath || 'INBOX';
+    const list = grouped.get(folder) ?? [];
+    list.push(uid);
+    grouped.set(folder, list);
+  }
+
+  if (grouped.size === 0) return;
+
+  const managed = createImapClient(account);
+  const { client } = managed;
+
+  try {
+    await client.connect();
+    let trashPath = knownTrashPath ?? findTrashFolderPath(account.folders);
+    if (!trashPath) {
+      try {
+        const folders = await listImapFoldersFromClient(client);
+        trashPath = findTrashFolderPath(folders);
+      } catch {
+        trashPath = null;
+      }
+    }
+
+    for (const [folderPath, uids] of grouped) {
+      const lock = await client.getMailboxLock(folderPath);
+      try {
+        if (trashPath && folderPath !== trashPath) {
+          await client.messageMove(uids, trashPath, { uid: true });
+        } else {
+          await client.messageDelete(uids, { uid: true });
+        }
+      } finally {
+        lock.release();
+      }
+    }
   } catch (err) {
     throw managed.getLastError() ?? err;
   } finally {
