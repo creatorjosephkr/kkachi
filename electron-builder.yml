@@ -14,6 +14,11 @@ mac:
   category: public.app-category.productivity
   icon: build/icon.icns
   artifactName: ${productName}-${version}-macOS-${arch}.${ext}
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  notarize: false
   extendInfo:
     CFBundleDisplayName: Kkachi
     CFBundleDevelopmentRegion: en
@@ -21,6 +26,7 @@ mac:
       - ko
       - en
     LSHasLocalizedDisplayName: true
+    NSAppleEventsUsageDescription: 활성 창 위치를 확인하여 까치 캐릭터가 창 위에 자연스럽게 앉을 수 있도록 합니다.
   extraResources:
     - from: resources/mac/ko.lproj
       to: ko.lproj
